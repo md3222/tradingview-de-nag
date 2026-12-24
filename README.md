@@ -4,12 +4,13 @@ Remove the free-tier nagware from the **TradingView desktop app** (Linux, Window
 
 - the unclosable **"Analyze markets in TradingView Desktop"** paywall (120 s after chart start, no close button, blocks the data connection while open)
 - the **"custom intervals"** upsell on 2m / 7m / 30s / tick and other non-standard timeframes
+- the **client-side free-plan caps**: 30 drawings per chart and 1 chart per layout
 - the **Google Ad Manager** toast in the chart
 - *optional:* a passive watcher that notifies if the server ever offers a trial
 
-Tested on Linux `tradingview 3.5.0-1` (deb, Electron 41.7.1), Windows MSIX `TradingView.Desktop_3.5.0.8375_x64` (Windows 11), and macOS `TradingView.app 3.5.1 (8500)` (Electron 45.2.1, universal build).
+Tested on Linux `tradingview 3.5.0-1` (deb, Electron 41.7.1), Windows MSIX `TradingView.Desktop_3.5.0.8375_x64` (Windows 11), and macOS `TradingView.app 3.5.1 (8500)` (Electron 45.2.1, universal build). The drawings/multi-chart limits were verified on macOS 3.5.1; the same page guard is embedded in `tv-free.sh` (Linux/macOS) and `tv-free.ps1` (Windows).
 
-It does **not** unlock paid data. A 2m chart still falls back to 3m; entitlements remain whatever the server grants.
+It does **not** unlock paid data or server-side entitlements. A 2m chart still falls back to 3m; the 2-indicator cap is enforced by the server (`study_limit_exceeded`), and entitlements remain whatever the server grants. The drawings and multi-chart caps above are client-side checks, so removing them lets the app create those locally; server-side validation of a saved layout was not tested on a signed-in free account.
 The desktop paywall is TradingView's paid-plan gate on the desktop app itself (`tvd_paid_only_access`), so removing it breaks their terms and can get the account closed.
 
 ## What it does, in plain terms
@@ -18,6 +19,8 @@ The desktop paywall is TradingView's paid-plan gate on the desktop app itself (`
 |---|---|---|
 | Desktop paywall | About 2 minutes after a chart opens, an "Analyze markets in TradingView Desktop / Upgrade now" box covers the chart. It has no close button and live data stops while it is up. | A small script added to the app's startup file switches off the app's own flag for that box (`tvd_paid_only_access`) and tells the app's popup system to drop it. |
 | Custom-interval upsell | Picking 2m, 7m, 30s or tick pops an "upgrade for custom intervals" box. | The same popup filter drops that box. The chart falls back to the nearest interval your plan allows (2m becomes 3m). |
+| Drawings per chart cap | After 30 drawings, adding another opens an "upgrade" box and is blocked. | Client-side only: the guard switches off the `drawings_per_chart_limit` feature toggle and raises the local `DRAWINGS_ON_CHART` cap to 100000. |
+| 1 chart per layout | Multi-chart layouts in the layout menu are locked behind an upgrade paywall. | Client-side only: the guard raises the local `MULTIPLE_CHARTS` cap to 16 in the web app's in-memory plan config, so layouts up to 16 charts are selectable. |
 | Ad toast | Google ads pop up in the corner of the chart. | Optional: 8 Google ad servers are pointed at nowhere in the hosts file, so the ads never load. |
 | Trial watcher | Nothing. | Optional extra: every 5 minutes it checks whether your account is offered a free trial and shows a desktop notification if so. Read-only. |
 
@@ -110,7 +113,7 @@ Full details, verification and caveats: [WINDOWS.md](WINDOWS.md).
 
 | Path | Change |
 |---|---|
-| `resources/app.asar` → `preload/platform-preload.js` | appends a page-world bootstrap: disables `tvd_paid_only_access`, registers the paywall wall interceptor, starts the trial watcher |
+| `resources/app.asar` → `preload/platform-preload.js` | appends a page-world bootstrap: disables `tvd_paid_only_access` and `drawings_per_chart_limit`, registers the paywall wall interceptor, raises the local drawings/multi-chart caps, starts the trial watcher |
 | `resources/app.asar` → `index.js` | appends a `tvd:set-notification` handler that shows a native Electron notification for the trial watcher |
 | `/etc/hosts` (optional) | sinkhole for 8 Google ad domains, IPv4 and IPv6 |
 
@@ -125,6 +128,7 @@ See [HOW-IT-WORKS.md](HOW-IT-WORKS.md) for the full chain and code excerpts. Sho
 - **Ads** — DNS sinkhole: no GAM address → no request → no toast.
 - **Desktop paywall** — the web app's own override: `localStorage["forcefeaturetoggle.tvd_paid_only_access"] = "false"`, set at page load.
 - **Timeframe paywall** — the app's `wallInterceptor("paywall")` consumes `customIntervals` / `customSecondIntervals` / `secondsIntervals` / `tickIntervals` before the modal renders.
+- **Drawings / multi-chart caps** — both are client-side checks. The guard sets `localStorage["forcefeaturetoggle.drawings_per_chart_limit"] = "false"` and finds the web app's plan-config module (exports `getProductId`, `getConfig`, `getProductFeaturesConfig`) to raise `MULTIPLE_CHARTS.limit` to 16 and `DRAWINGS_ON_CHART.limit` to 100000 on the in-memory plan object. The 2-indicator cap is deliberately left alone: the client check can be bypassed, but the server still rejects the 3rd study (`study_limit_exceeded` / `RE10110`) with no data.
 - **Trial watcher** — reads `/api/v1/offers/` every 5 minutes; shows a native notification when `trial` appears. Read-only; no spoofing.
 
 ## Verify
@@ -166,7 +170,7 @@ strings -a "$HOME/Library/Application Support/TradingView/Local Storage/leveldb/
 node tools/tvcheck.js   # requires Node 22+ for built-in WebSocket
 ```
 
-Expected from `tvcheck.js`: `guard true`, `watch true`, `toggle false`, `modal false`, `res "3"` after asking for 2m, `modal2 false`. `./tv-free.sh --status` shows `Fuse: disabled` on the tested build.
+Expected from `tvcheck.js`: `guard true`, `watch true`, `limitGuard true`, `toggle false`, `drawFlag "false"`, `limits {"charts":16,"drawings":100000}`, `modal false`, `res "3"` after asking for 2m, `modal2 false`. `./tv-free.sh --status` shows `Fuse: disabled` on the tested build.
 
 **Windows:** see the [Windows verification section](WINDOWS.md#verify). Start the patched copy with `--remote-debugging-port=9222`, then run `tools/tvcheck.js` with the same exe as Node.
 
@@ -205,7 +209,8 @@ Remove the hosts block between `# >>> tradingview-free sinkhole` and `# <<< trad
 
 ## Limitations
 
-- Server-side entitlements are untouched. Non-standard intervals still fall back; this only removes the modal.
+- Server-side entitlements are untouched. Non-standard intervals still fall back; this only removes the modal. The 2-indicator cap, alerts, history depth, watchlist limit, etc. still come from the server.
+- Drawings and multi-chart caps are removed client-side. Whether a signed-in free account's saved layout is rejected by the backend when it contains >30 drawings or >1 chart was not tested.
 - If the app layout or version changes, the script fails before installing (it checks for `preload/platform-preload.js` and `index.js`).
 - The tested builds have ASAR integrity fuses disabled (`EnableEmbeddedAsarIntegrityValidation: Disabled`). If a future build enables them, the patched asar will not load — restore the backup. On macOS `tv-free.sh` checks this fuse before patching and refuses if it is enabled.
 - Windows: the patched copy is a snapshot, not the Store app. It does not auto-update, and it has no MSIX package identity (native notifications from the watcher may not show). Re-run `tv-free.ps1` after Store updates.

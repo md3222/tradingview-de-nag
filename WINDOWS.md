@@ -34,9 +34,11 @@ So a patched `app.asar` **will** load, and the app's own `TradingView.exe` can r
 
 1. Finds the installed package with `Get-AppxPackage`.
 2. `robocopy`s it to `%LOCALAPPDATA%\TradingView-Patched`.
-3. Patches the copy's `resources\app.asar` with the same page bootstrap used on Linux:
+3. Patches the copy's `resources\app.asar` with the same page bootstrap used on Linux/macOS:
    - `forcefeaturetoggle.tvd_paid_only_access=false`
+   - `forcefeaturetoggle.drawings_per_chart_limit=false`
    - `wallInterceptor("paywall")` for `customIntervals` / `customSecondIntervals` / `secondsIntervals` / `tickIntervals` / `desktopPaidOnlyAccess`
+   - raises client-side caps: `MULTIPLE_CHARTS.limit = 16`, `DRAWINGS_ON_CHART.limit = 100000` (marker `__tvLimitGuardInstalled`)
    - trial watcher
    - `index.js` native-notification handler
 4. Creates a desktop shortcut (unless `-NoShortcut`).
@@ -103,6 +105,9 @@ watch true
 auth true
 user "<your account>"
 toggle false
+limitGuard true
+drawFlag "false"
+limits {"charts":16,"drawings":100000}
 modal false
 res "3"        # after asking for 2m
 modal2 false
@@ -130,5 +135,6 @@ That removes the patched folder, shortcut, and (if elevated) the hosts block. Th
 
 - The portable copy is a snapshot; it does not auto-update with the Store app. Re-run the script after updates.
 - It has no MSIX package identity. Native notifications from the trial watcher may not show in the unpackaged copy; the paywall/timeframe patch is unaffected.
-- Server-side entitlements are untouched. 2m still falls back to 3m; only the modal is removed.
+- Server-side entitlements are untouched. 2m still falls back to 3m; only the modal is removed. The 2-indicator cap stays server-enforced (`study_limit_exceeded`).
+- The page guard (guard-version 5) adds top-level client caps (drawings per chart, charts per layout). It was verified on macOS 3.5.1; Windows embeds the same guard string and patch logic but was not re-tested on a Windows machine for this change.
 - If a future build enables `EnableEmbeddedAsarIntegrityValidation`, the patched asar will not load. Check with `npx @electron/fuses read --app <TradingView.exe>` before assuming it works.

@@ -4,11 +4,13 @@
 # Removes the stuff that fights the free tier:
 #   1. the unclosable "Analyze markets in TradingView Desktop" paywall
 #   2. the "custom intervals" upsell on 2m/7m/30s/tick timeframes
-#   3. the Google ad toast (optional /etc/hosts sinkhole)
-#   4. a passive watcher that notifies if the server ever offers a trial
+#   3. client-side free caps: 30 drawings/chart and 1 chart/layout
+#   4. the Google ad toast (optional /etc/hosts sinkhole)
+#   5. a passive watcher that notifies if the server ever offers a trial
 #
-# It does NOT unlock paid data or features. 2m still falls back; entitlements
-# stay whatever the server says.
+# It does NOT unlock paid data or server-side entitlements. 2m still falls
+# back; the 2-indicator cap is enforced by the server; entitlements stay
+# whatever the server says.
 #
 # Usage:
 #   ./tv-free.sh                         # patch app + hosts sinkhole
@@ -76,7 +78,7 @@ WORK="$(mktemp -d /tmp/tv-free.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
 app_patched() {
-  grep -aq "__tvPaywallGuardInstalled" "$1" && grep -aq "__tvTrialNotify" "$1"
+  grep -aq "__tvLimitGuardInstalled" "$1" && grep -aq "__tvTrialNotify" "$1"
 }
 
 asar_version() {
@@ -282,8 +284,10 @@ fi
 
 cat > "$WORK/paywall-guard-page.js" <<'TV_PAGE_EOF'
 (function () {
-  // guard-version: 4
+  // guard-version: 5
   try { localStorage.setItem("forcefeaturetoggle.tvd_paid_only_access", "false"); } catch (e) {}
+  // Client-side cap only: the 30-drawings-per-chart check is disabled by this toggle.
+  try { localStorage.setItem("forcefeaturetoggle.drawings_per_chart_limit", "false"); } catch (e) {}
 
   /* ---------------- paywall wall interceptor ---------------- */
   var SUPPRESS = {
@@ -347,6 +351,75 @@ cat > "$WORK/paywall-guard-page.js" <<'TV_PAGE_EOF'
       var guardTimer = setInterval(function () {
         guardTries++;
         if (installGuard() || guardTries > 600) clearInterval(guardTimer);
+      }, 200);
+    }
+  }
+
+  /* ---------------- client-side plan caps ---------------- */
+  // MULTIPLE_CHARTS (1 chart) and DRAWINGS_ON_CHART (30 drawings) are read
+  // from the web app's static per-plan config and checked locally. Raise them
+  // on the in-memory config objects. The server still enforces anything that
+  // needs server data (e.g. the 2-indicator cap -> study_limit_exceeded).
+  function raisePlanLimits() {
+    if (window.__tvLimitGuardInstalled) return true;
+    var cg = self.webpackChunktradingview;
+    if (!cg || typeof cg.push !== "function") return false;
+    var req = null;
+    try {
+      cg.push([["__tv_limit_guard_" + Math.random().toString(36).slice(2)], {}, function (r) { req = r; }]);
+    } catch (e) { return false; }
+    if (!req) return false;
+
+    var cfgMod = null;
+    if (req.c) {
+      for (var k in req.c) {
+        try {
+          var e = req.c[k] && req.c[k].exports;
+          if (e && typeof e.getConfig === "function" && typeof e.getProductFeaturesConfig === "function" && typeof e.getProductId === "function") {
+            cfgMod = e; break;
+          }
+        } catch (err) {}
+      }
+    }
+    if (!cfgMod && req.m) {
+      for (var j in req.m) {
+        try {
+          var src = String(req.m[j]);
+          if (src.indexOf("getProductFeaturesConfig") !== -1 && src.indexOf("getProductId") !== -1 && src.indexOf("canUpgradePlan") !== -1) {
+            cfgMod = req(j); break;
+          }
+        } catch (err) {}
+      }
+    }
+    if (!cfgMod) return false;
+
+    var ids = [];
+    try { ids.push(cfgMod.getProductId()); } catch (e) {}
+    ids.push("free");
+    var foundPlan = false;
+    for (var n = 0; n < ids.length; n++) {
+      var id = ids[n];
+      if (!id || ids.indexOf(id) !== n) continue;
+      try {
+        var plan = cfgMod.getProductFeaturesConfig(id);
+        if (!plan) continue;
+        foundPlan = true;
+        if (plan.MULTIPLE_CHARTS && plan.MULTIPLE_CHARTS.limit < 16) plan.MULTIPLE_CHARTS.limit = 16;
+        if (plan.DRAWINGS_ON_CHART && plan.DRAWINGS_ON_CHART.limit < 100000) plan.DRAWINGS_ON_CHART.limit = 100000;
+      } catch (e) {}
+    }
+    if (!foundPlan) return false;
+    window.__tvLimitGuardInstalled = true;
+    try { localStorage.setItem("__tv_limit_guard", String(Date.now())); } catch (e) {}
+    return true;
+  }
+
+  if (!window.__tvLimitGuardInstalled) {
+    if (!raisePlanLimits()) {
+      var limitTries = 0;
+      var limitTimer = setInterval(function () {
+        limitTries++;
+        if (raisePlanLimits() || limitTries > 600) clearInterval(limitTimer);
       }, 200);
     }
   }
@@ -599,10 +672,14 @@ node - "$WORK/paywall-guard-page.js" "$PRE" <<'NODE'
 const fs = require('fs');
 const [guardPath, preloadPath] = process.argv.slice(2);
 const src = fs.readFileSync(preloadPath, 'utf8');
-if (!src.includes('__tvTrialWatchInstalled')) {
+if (!src.includes('__tvLimitGuardInstalled')) {
   const boot = fs.readFileSync(guardPath, 'utf8');
-  const snippet = '\n;(()=>{try{const {webFrame:__wf}=require("electron");__wf.executeJavaScript(' + JSON.stringify(boot) + ',true).catch(()=>{});}catch(e){}})();\n';
-  fs.appendFileSync(preloadPath, snippet);
+  const start = ';(()=>{try{const {webFrame:__wf}=require("electron");__wf.executeJavaScript(';
+  const end = ',true).catch(()=>{});}catch(e){}})();';
+  // Replace an older injected bootstrap (guard-version 4 and before) instead of stacking.
+  const kept = src.split('\n').filter(l => !(l.startsWith(start) && l.endsWith(end)));
+  const snippet = '\n' + start + JSON.stringify(boot) + end + '\n';
+  fs.writeFileSync(preloadPath, kept.join('\n') + snippet);
   console.log('    preload patched');
 }
 NODE

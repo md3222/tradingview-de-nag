@@ -48,7 +48,9 @@ Same payload as Linux:
 
 - `preload/platform-preload.js` gets a bootstrap executed via `webFrame.executeJavaScript`:
   - `localStorage["forcefeaturetoggle.tvd_paid_only_access"] = "false"`
+  - `localStorage["forcefeaturetoggle.drawings_per_chart_limit"] = "false"`
   - `wallInterceptor("paywall")` hides `customIntervals`, `customSecondIntervals`, `secondsIntervals`, `tickIntervals`, `desktopPaidOnlyAccess`
+  - raises the client-side plan caps: `MULTIPLE_CHARTS.limit = 16`, `DRAWINGS_ON_CHART.limit = 100000` (marker `__tvLimitGuardInstalled`)
   - starts the read-only trial watcher
 - `index.js` gets a `tvd:set-notification` handler that shows a native Electron notification for the trial watcher (`__tvTrialNotify`).
 
@@ -117,6 +119,10 @@ auth false
 user "Guest"
 toggle false
 marker "<epoch-ms>"
+limitGuard true
+limitMarker "<epoch-ms>"
+drawFlag "false"
+limits {"charts":16,"drawings":100000}
 modal false
 res "3"
 modal2 false
@@ -131,6 +137,7 @@ WS=$(curl -s http://127.0.0.1:9222/json |
   jq -r '.[] | select(.url|startswith("https://www.tradingview.com/chart")) | .webSocketDebuggerUrl' |
   head -1)
 node tools/cdp.js "$WS" 'window.__tvPaywallGuardInstalled'                             # true
+node tools/cdp.js "$WS" 'window.__tvLimitGuardInstalled'                               # true
 node tools/cdp.js "$WS" 'window.TradingView.isFeatureEnabled("tvd_paid_only_access")'  # false
 ```
 
@@ -151,7 +158,9 @@ or reinstall: `brew reinstall --cask tradingview`.
 
 ## Limitations
 
-- Server-side entitlements are untouched. 2m still falls back to 3m; only the modal is removed.
+- Server-side entitlements are untouched. 2m still falls back to 3m; only the modal is removed. The 2-indicator cap stays server-enforced (`study_limit_exceeded`).
+- Drawings and multi-chart caps are removed client-side; whether the server accepts a saved signed-in layout with >30 drawings or >1 chart was not tested (guest profile only).
+- The guard update replaces an older injected bootstrap in `preload/platform-preload.js`; re-run `./tv-free.sh --no-ads` after updating the repo to upgrade an already-patched app.
 - `codesign --verify /Applications/TradingView.app` reports a modified sealed resource after patching. Expected; the bundle runs locally, but do not treat it as a signed/notarized app anymore.
 - Homebrew / built-in updates replace `app.asar` (and restore the signature). Re-run `tv-free.sh` or use `--install-agent`.
 - If a future TradingView build enables `EnableEmbeddedAsarIntegrityValidation`, `tv-free.sh` aborts before patching; the patched asar would not load on such a build.
