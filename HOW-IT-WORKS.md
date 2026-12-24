@@ -209,7 +209,31 @@ Result: the datafeed still rejects 2m and the chart falls back to 3m; only the m
 
 ---
 
-## 4. Packaging the local patch
+## 4. Client-side plan caps — drawings and multi-chart layouts
+
+Two free-plan caps are checked only in the page code, not by the data server:
+
+- **Drawings per chart (30)** — `drawingsPerChartLimit()` (module `74673`) reads the `DRAWINGS_ON_CHART.limit` from the static plan config, but only when `isFeatureEnabled("drawings_per_chart_limit")` is true. `ensureDrawingsLimitAllowed()` (module `494465`) calls `openPaywall(PAYWALL_DRAWINGS_LIMIT)` and returns `false` when the count would exceed it. No server error path was found.
+- **Charts per layout (1)** — `_planChartsLimit()` (module `435064`) returns `max(getConfig(MULTIPLE_CHARTS).limit, 1)`. `_isLayoutKeptBehindPaywall()` / `_checkProFeature()` then either allow the layout or call `openPaywall(PAYWALL_MULTIPLE_CHARTS)` and block the change; `setLayout()` uses the same client limit.
+
+The plan limits live in module `86528`: a static JSON map (`free`, `pro`, `pro_realtime`, `pro_premium`, ...) exposed through `getConfig`, `getProductFeaturesConfig` and `getProductId`. The guard does two things at page load (module ids are still resolved by export/source shape, not hard-coded):
+
+```js
+localStorage.setItem("forcefeaturetoggle.drawings_per_chart_limit", "false");
+
+// find the module exporting getProductId / getConfig / getProductFeaturesConfig
+var plan = cfgMod.getProductFeaturesConfig(cfgMod.getProductId());
+plan.MULTIPLE_CHARTS.limit = 16;     // if lower
+plan.DRAWINGS_ON_CHART.limit = 100000; // if lower
+```
+
+Marker: `window.__tvLimitGuardInstalled` (and `localStorage["__tv_limit_guard"]`). The guard polls until the webpack runtime and config module exist, then applies once. Older guard-version 4 bootstraps are replaced in `platform-preload.js` instead of stacked.
+
+This deliberately leaves `INDICATORS_ON_CHART` at 2. Raising the client cap only suppresses the paywall; `create_study` for a 3rd study is still answered by the server with `study_limit_exceeded` (`RE10110`), the study gets status `type: 3`, and `data().size()` stays 0. Client-side caps that are backed by server data (alerts, watchlist, history, etc.) are not touched.
+
+---
+
+## 5. Packaging the local patch
 
 `app.asar` contains the shell, not the chart bundles. Two files are modified:
 
@@ -262,7 +286,7 @@ It does the same steps with a bundled ASAR reader/writer (no npm/network), verif
 
 ---
 
-## 5. Verification
+## 6. Verification
 
 ```bash
 /opt/TradingView/tradingview --remote-debugging-port=9222 --remote-allow-origins='*' &
@@ -270,6 +294,7 @@ WS=$(curl -s http://127.0.0.1:9222/json |
   jq -r '.[] | select(.url|startswith("https://www.tradingview.com/chart")) | .webSocketDebuggerUrl' | head -1)
 
 node tools/cdp.js "$WS" 'window.__tvPaywallGuardInstalled'                        # true
+node tools/cdp.js "$WS" 'window.__tvLimitGuardInstalled'                          # true
 node tools/cdp.js "$WS" 'window.TradingView.isFeatureEnabled("tvd_paid_only_access")'  # false
 
 node tools/cdp.js "$WS" '(()=>{window.TradingViewApi.activeChart().setResolution("2");return 1})()'
@@ -282,7 +307,7 @@ Expected: fallback to an allowed interval, no modal, no paywall after 120 s.
 
 ---
 
-## 6. Re-apply / undo
+## 7. Re-apply / undo
 
 - An app update replaces `app.asar` -> rerun `tv-free.sh`.
 - Undo the asar:
@@ -299,7 +324,7 @@ or `sudo apt reinstall tradingview`.
 
 ---
 
-## 7. What this does not do
+## 8. What this does not do
 
 - It does not grant entitlements. 2m still isn't permitted server-side; the chart still falls back.
 - It does not alter `available_offers`, the rollout bucket, or checkout.
@@ -307,7 +332,7 @@ or `sudo apt reinstall tradingview`.
 
 ---
 
-## 8. Windows (MSIX) packaging
+## 9. Windows (MSIX) packaging
 
 The Windows app is an MSIX package under `C:\Program Files\WindowsApps`, owned by SYSTEM/TrustedInstaller and read-only for users. The same page bootstrap and wall interceptor apply, but the packaging step is different:
 

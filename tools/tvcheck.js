@@ -6,6 +6,10 @@ const checks = [
   ['user', 'window.user && window.user.username'],
   ['toggle', 'window.TradingView && window.TradingView.isFeatureEnabled && window.TradingView.isFeatureEnabled("tvd_paid_only_access")'],
   ['marker', 'window.localStorage.getItem("__tv_paywall_guard")'],
+  ['limitGuard', 'window.__tvLimitGuardInstalled'],
+  ['limitMarker', 'window.localStorage.getItem("__tv_limit_guard")'],
+  ['drawFlag', 'window.localStorage.getItem("forcefeaturetoggle.drawings_per_chart_limit")'],
+  ['limits', '(()=>{try{const cg=self.webpackChunktradingview;let req;cg.push([[[String(Math.random())]],{},r=>{req=r;}]);const c=req(86528);const m=c.getConfig("MULTIPLE_CHARTS"),d=c.getConfig("DRAWINGS_ON_CHART");return {charts:m&&m.limit,drawings:d&&d.limit};}catch(e){return String(e);}})()'],
   ['modal', 'document.body.innerText.includes("custom intervals") || document.body.innerText.includes("Analyze markets")'],
 ];
 

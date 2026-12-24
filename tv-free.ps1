@@ -302,10 +302,14 @@ try {
   const pre = path.join(work, "preload", "platform-preload.js");
   const main = path.join(work, "index.js");
   if (!fs.existsSync(pre) || !fs.existsSync(main)) throw new Error("unexpected app.asar layout");
-  if (!fs.readFileSync(pre, "utf8").includes("__tvTrialWatchInstalled")) {
+  const preSrc = fs.readFileSync(pre, "utf8");
+  if (!preSrc.includes("__tvLimitGuardInstalled")) {
     const boot = fs.readFileSync(guardPath, "utf8");
-    const snippet = "\n;(()=>{try{const {webFrame:__wf}=require(\"electron\");__wf.executeJavaScript(" + JSON.stringify(boot) + ",true).catch(()=>{});}catch(e){}})();\n";
-    fs.appendFileSync(pre, snippet);
+    const start = ';(()=>{try{const {webFrame:__wf}=require("electron");__wf.executeJavaScript(';
+    const end = ',true).catch(()=>{});}catch(e){}})();';
+    const kept = preSrc.split("\n").filter((l) => !(l.startsWith(start) && l.endsWith(end)));
+    const snippet = "\n" + start + JSON.stringify(boot) + end + "\n";
+    fs.writeFileSync(pre, kept.join("\n") + snippet);
   }
   if (!fs.readFileSync(main, "utf8").includes("__tvTrialNotify")) {
     const code = "\n;(()=>{try{const {ipcMain:__ipc,Notification:__N}=require(\"electron\");__ipc.on(\"tvd:set-notification\",(_e,n)=>{try{if(n&&n.__tvTrialNotify){const x=new __N({title:String(n.desktopNotificationTitle||\"TradingView\"),body:String(n.description||\"\")});x.show();}}catch(err){}});}catch(e){}})();\n";
@@ -328,8 +332,10 @@ try {
 '@
 $guardJs = @'
 (function () {
-  // guard-version: 4
+  // guard-version: 5
   try { localStorage.setItem("forcefeaturetoggle.tvd_paid_only_access", "false"); } catch (e) {}
+  // Client-side cap only: the 30-drawings-per-chart check is disabled by this toggle.
+  try { localStorage.setItem("forcefeaturetoggle.drawings_per_chart_limit", "false"); } catch (e) {}
 
   /* ---------------- paywall wall interceptor ---------------- */
   var SUPPRESS = {
@@ -393,6 +399,75 @@ $guardJs = @'
       var guardTimer = setInterval(function () {
         guardTries++;
         if (installGuard() || guardTries > 600) clearInterval(guardTimer);
+      }, 200);
+    }
+  }
+
+  /* ---------------- client-side plan caps ---------------- */
+  // MULTIPLE_CHARTS (1 chart) and DRAWINGS_ON_CHART (30 drawings) are read
+  // from the web app's static per-plan config and checked locally. Raise them
+  // on the in-memory config objects. The server still enforces anything that
+  // needs server data (e.g. the 2-indicator cap -> study_limit_exceeded).
+  function raisePlanLimits() {
+    if (window.__tvLimitGuardInstalled) return true;
+    var cg = self.webpackChunktradingview;
+    if (!cg || typeof cg.push !== "function") return false;
+    var req = null;
+    try {
+      cg.push([["__tv_limit_guard_" + Math.random().toString(36).slice(2)], {}, function (r) { req = r; }]);
+    } catch (e) { return false; }
+    if (!req) return false;
+
+    var cfgMod = null;
+    if (req.c) {
+      for (var k in req.c) {
+        try {
+          var e = req.c[k] && req.c[k].exports;
+          if (e && typeof e.getConfig === "function" && typeof e.getProductFeaturesConfig === "function" && typeof e.getProductId === "function") {
+            cfgMod = e; break;
+          }
+        } catch (err) {}
+      }
+    }
+    if (!cfgMod && req.m) {
+      for (var j in req.m) {
+        try {
+          var src = String(req.m[j]);
+          if (src.indexOf("getProductFeaturesConfig") !== -1 && src.indexOf("getProductId") !== -1 && src.indexOf("canUpgradePlan") !== -1) {
+            cfgMod = req(j); break;
+          }
+        } catch (err) {}
+      }
+    }
+    if (!cfgMod) return false;
+
+    var ids = [];
+    try { ids.push(cfgMod.getProductId()); } catch (e) {}
+    ids.push("free");
+    var foundPlan = false;
+    for (var n = 0; n < ids.length; n++) {
+      var id = ids[n];
+      if (!id || ids.indexOf(id) !== n) continue;
+      try {
+        var plan = cfgMod.getProductFeaturesConfig(id);
+        if (!plan) continue;
+        foundPlan = true;
+        if (plan.MULTIPLE_CHARTS && plan.MULTIPLE_CHARTS.limit < 16) plan.MULTIPLE_CHARTS.limit = 16;
+        if (plan.DRAWINGS_ON_CHART && plan.DRAWINGS_ON_CHART.limit < 100000) plan.DRAWINGS_ON_CHART.limit = 100000;
+      } catch (e) {}
+    }
+    if (!foundPlan) return false;
+    window.__tvLimitGuardInstalled = true;
+    try { localStorage.setItem("__tv_limit_guard", String(Date.now())); } catch (e) {}
+    return true;
+  }
+
+  if (!window.__tvLimitGuardInstalled) {
+    if (!raisePlanLimits()) {
+      var limitTries = 0;
+      var limitTimer = setInterval(function () {
+        limitTries++;
+        if (raisePlanLimits() || limitTries > 600) clearInterval(limitTimer);
       }, 200);
     }
   }
